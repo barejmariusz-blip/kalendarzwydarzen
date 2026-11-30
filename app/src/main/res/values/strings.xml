@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="widget_desc">Najbliższe wydarzenia i gdzie oglądać</string>
+    <string name="widget_desc">Lista nadchodzących wydarzeń z odliczaniem i gdzie oglądać</string>
+    <string name="widget_small_desc">Najbliższe wydarzenie z odliczaniem</string>
 </resources>

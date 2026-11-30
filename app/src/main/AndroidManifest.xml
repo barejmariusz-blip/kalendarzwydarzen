@@ -32,12 +32,20 @@
         <receiver android:name=".PreSync" android:exported="false" />
         <service android:name=".BgSync" android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
-        <receiver android:name=".EventsWidget" android:exported="false" android:label="Kalendarz Wydarzeń">
+        <receiver android:name=".EventsWidget" android:exported="false" android:label="Kalendarz Wydarzeń – lista">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_events_info" />
         </receiver>
+        <receiver android:name=".EventsWidgetSmall" android:exported="false" android:label="Najbliższe wydarzenie">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_small_info" />
+        </receiver>
+        <service android:name=".WidgetService" android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
 
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>

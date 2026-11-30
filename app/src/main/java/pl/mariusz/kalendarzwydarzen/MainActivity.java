@@ -39,6 +39,8 @@ public class MainActivity extends Activity {
     private static final int NOTIF_REQ = 43;
 
     private WebView web;
+    /** Klucz wydarzenia ze stuknięcia w widżet — strona odbiera go przez Android.takeOpen() po starcie. */
+    private volatile String pendingEv;
     private static long lastGone = 0;
     private ValueCallback<Uri[]> fileCallback;
     private final ExecutorService net = Executors.newFixedThreadPool(3);
@@ -102,7 +104,23 @@ public class MainActivity extends Activity {
             }
         });
 
+        pendingEv = evFrom(getIntent());
         web.loadUrl("file:///android_asset/index.html");
+    }
+
+    private static String evFrom(Intent i) {
+        String k = i == null ? null : i.getStringExtra(EventsWidget.EXTRA_EV);
+        return k == null || k.isEmpty() ? null : k;
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String k = evFrom(intent);
+        if (k == null) return;
+        if (web != null) web.evaluateJavascript("window.openFromWidget&&window.openFromWidget(" + JSONObject.quote(k) + ")", null);
+        else pendingEv = k;
     }
 
     @Override
@@ -244,6 +262,10 @@ public class MainActivity extends Activity {
         /** {mode, items:[{start,end,allDay,title,line,color}]} — dane widżetu na ekranie głównym. */
         @JavascriptInterface
         public void widget(String json) { EventsWidget.save(MainActivity.this, json); }
+
+        /** Wydarzenie do otwarcia po starcie (stuknięcie w widżet), "" = brak. */
+        @JavascriptInterface
+        public String takeOpen() { String k = pendingEv; pendingEv = null; return k == null ? "" : k; }
 
         private int notifSlot = 0;
 

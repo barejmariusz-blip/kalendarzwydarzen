@@ -861,10 +861,10 @@ const fmtOff = m => m >= 1440 ? (m/1440) + (m === 1440 ? ' dzień' : ' dni') : m
 function publishWidget(){
   if (!(window.Android && Android.widget)) return;
   const now = Date.now();
-  const items = visibleEvents().filter(e => e.end > now).slice(0, 8).map(e => {
+  const items = visibleEvents().filter(e => e.end > now).slice(0, 30).map(e => {
     const t = tvOf(e), p = e.pl && S.set.pl ? (isConfirmed(e) ? '🇵🇱 ' : '🇵🇱? ') : '';
     const who = e.pl && e.pl.conf && e.pl.conf.length ? e.pl.conf.join(', ') : (e.pl && e.pl.who) || '';
-    return {start:e.start, end:e.end, allDay:!!e.allDay, title:p + e.title,
+    return {key:e.key, start:e.start, end:e.end, allDay:!!e.allDay, title:p + e.title,
             line:[t.pl.length ? '📺 ' + t.pl.slice(0, 2).join(' · ') : (t.other.length ? '📺 ' + t.other.slice(0, 2).join(', ') : ''), S.set.pl && who ? '🇵🇱 ' + who : ''].filter(Boolean).join('  '),
             color:(subOf(e) || {}).color || '#ff8a5b'};
   });
@@ -1242,6 +1242,12 @@ $('#plBtn').onclick = () => {
   toast(S.set.pl ? 'Tylko wydarzenia z Polakami' : 'Wszystkie wydarzenia');
   if (S.set.pl && plNeedsData()) syncAll(true);   // pierwsze włączenie: dociągnij składy
 };
+/* Stuknięcie w wydarzenie na widżecie → szczegóły tego wydarzenia */
+window.openFromWidget = k => setTimeout(() => {
+  closeSheet();
+  if (tab !== 'up'){ tab = 'up'; render(); }
+  if (S.events[k]) openEvent(k); else toast('To wydarzenie jest już nieaktualne');
+}, 60);
 window.onNativeResume = () => { S = migrate(load()); if (Date.now() - S.set.lastSync > staleMs() && S.subs.length) syncAll(); else { render(); checkLineups(); } };
 
 /* Bezpiecznik: apka padła w trakcie pobierania źródła → wstrzymaj to źródło, nie pobieraj automatycznie */
@@ -1263,6 +1269,7 @@ if (BG){
   })();
 } else {
   render();
+  try{ const k = window.Android && Android.takeOpen ? Android.takeOpen() : ''; if (k) openFromWidget(k); }catch(_){}
   pushSync();
   // Odliczanie „za X min / TRWA” — odśwież listę co minutę (gdy nic nie jest otwarte)
   setInterval(() => { if (tab === 'up' && $('#sheet').style.display !== 'block') render(); }, 60000);
