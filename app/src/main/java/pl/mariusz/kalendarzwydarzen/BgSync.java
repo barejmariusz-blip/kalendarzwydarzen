@@ -23,7 +23,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Synchronizacja w tle co ~3 h (JobScheduler, tylko z internetem).
+ * Synchronizacja w tle (domyślnie raz na dobę (JobScheduler, tylko z internetem).
  * Uruchamia tę samą logikę co apka (assets/index.html?bg=1) w niewidocznym WebView:
  * pobiera terminy, sprawdza Polaków / składy, wykrywa zmiany i wysyła powiadomienia,
  * przelicza przypomnienia i odświeża widżet. Gdy apka jest na ekranie — nic nie robi.
@@ -37,7 +37,6 @@ public class BgSync extends JobService {
     private WebView web;
     private JobParameters params;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final ExecutorService net = Executors.newFixedThreadPool(3);
 
     /**
      * Planuje synchronizację wg ustawień: co ile minut (0 = wyłączona, minimum 15 — limit Androida)
@@ -46,7 +45,7 @@ public class BgSync extends JobService {
     static void schedule(Context c) {
         JobScheduler js = c.getSystemService(JobScheduler.class);
         if (js == null) return;
-        int minutes = Alarms.prefs(c).getInt("syncMin", 360);
+        int minutes = Alarms.prefs(c).getInt("syncMin", 1440);
         boolean wifi = Alarms.prefs(c).getBoolean("syncWifi", false);
         if (minutes <= 0) { js.cancel(JOB_ID); return; }
         minutes = Math.max(15, minutes);

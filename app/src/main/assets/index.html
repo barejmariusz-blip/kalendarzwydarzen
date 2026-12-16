@@ -186,8 +186,10 @@ function load(){
   return {v:1, subs:[], events:{}, flags:{}, set:{remind:[1440,60,0], tsdbKey:'123', horizon:60, lastSync:0}};
 }
 function migrate(s){
-  const d = {syncMin:360, syncWifi:false, preSync:true, preSyncMin:30, pl:false, plConf:false, plLineupNotify:true, plMaybe:true, plRemindMaybe:true, plNames:'Sochan', plClubs:'Kielce, Płock, Legia, Lech Poznań, Jagiellonia, Raków, Pogoń Szczecin, Górnik Zabrze'};
+  const d = {syncMin:1440, syncWifi:false, preSync:false, preSyncMin:30, pl:false, plConf:false, plLineupNotify:true, plMaybe:true, plRemindMaybe:true, plNames:'Sochan', plClubs:'Kielce, Płock, Legia, Lech Poznań, Jagiellonia, Raków, Pogoń Szczecin, Górnik Zabrze'};
   for (const k in d) if (s.set[k] === undefined) s.set[k] = d[k];
+  // Jednorazowo: przejście na aktualizację raz dziennie (bez synchronizacji przed każdym wydarzeniem)
+  if (!s.set.daily1){ s.set.daily1 = 1; s.set.syncMin = 1440; s.set.preSync = false; }
   for (const x of s.subs){
     if (!x.plMode || x.plMode === 'maybe') x.plMode = DOMESTIC.has(x.ref) || x.src === 'manual' ? 'always' : 'auto';
   }
@@ -206,10 +208,16 @@ window.onHttp = (id, status, body) => {
   if (body === undefined && window.Android && Android.body) body = Android.body(id);   // treść odbierana osobno (bez wklejania do JS)
   const p = pend[id]; if(!p) return; delete pend[id]; p({status, body});
 };
+/* Budżet czasu bieżącego źródła: po jego przekroczeniu albo po kilku zapytaniach bez sieci z rzędu
+   źródło kończy się od razu błędem (stare wydarzenia zostają), zamiast wisieć kilkanaście minut. */
+let CUR = null;
+const budgetGone = () => CUR && (Date.now() > CUR.until || CUR.dead >= 4);
 function http(url){
+  if (budgetGone()) return Promise.resolve({status:0, body:'przerwane'});
   if (window.Android && Android.http){
     return new Promise(res => { const id = reqN++; pend[id] = res; Android.http(id, url);
-      setTimeout(() => { if(pend[id]){ delete pend[id]; res({status:0, body:'timeout'}); } }, 30000); });
+      setTimeout(() => { if(pend[id]){ delete pend[id]; res({status:0, body:'timeout'}); } }, 30000); })
+      .then(r => { if (CUR){ if (r.status === 0) CUR.dead++; else CUR.dead = 0; } return r; });
   }
   return fetch(url).then(r => r.text().then(b => ({status:r.status, body:b}))).catch(e => ({status:0, body:String(e)}));
 }
@@ -217,11 +225,13 @@ function http(url){
 async function getJSON(url){
   let r;
   for (let a = 0; a < 3; a++){
+    if (budgetGone()) throw new Error(CUR.dead >= 4 ? 'brak połączenia' : 'serwer odpowiada za wolno');
     r = await http(url);
     if (r.status >= 200 && r.status < 300){
       try{ return JSON.parse(r.body); }catch(_){ r = {status:-1}; }
     }
     if (r.status >= 400 && r.status < 500 && r.status !== 429) break;
+    if (r.status === 0 && a >= 1) break;   // brak sieci: jedna ponowna próba wystarczy
     await sleep(r.status === 429 ? 6000 * (a + 1) : 1500 * (a + 1));
   }
   throw new Error(r.status === 0 ? 'brak połączenia' : r.status === 429 ? 'za dużo zapytań, spróbuj za chwilę' : r.status === -1 ? 'zła odpowiedź serwera' : 'HTTP ' + r.status);
@@ -699,8 +709,11 @@ async function syncOne(sub){
   busy.add(sub.id); if (tab === 'subs') render();
   // Ślad: które źródło jest właśnie pobierane — jeśli apka padnie, przy starcie wiadomo co wstrzymać
   try{ localStorage.setItem('kw-syncing', JSON.stringify({id:sub.id, name:sub.name, t:Date.now()})); }catch(_){}
+  // Boks i kolejki TheSportsDB mają limit zapytań (przerwy 2 s), więc dostają więcej czasu
+  CUR = {until:Date.now() + (/^tsdb[dr]$/.test(sub.src) ? 240 : 120) * 1000, dead:0};
   try{
     const list = await Sources[sub.src](sub);
+    if (budgetGone()) throw new Error(CUR.dead >= 4 ? 'brak połączenia' : 'serwer odpowiada za wolno');   // niepełne dane → zostaw stare
     if (S.set.pl) await plAnnotate(sub, list);
     list.forEach(e => delete e.part);
     const kw = (sub.filter || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean);
@@ -714,9 +727,9 @@ async function syncOne(sub){
       const o = prev[key];   // zachowaj sprawdzony skład meczowy
       if (o && o.pl && e.pl && o.pl.lineupAt){ ['conf','bench','lineupAt'].forEach(f => e.pl[f] = o.pl[f]); }
     }
-    sub.lastOk = Date.now(); sub.err = ''; return true;
+    sub.lastOk = Date.now(); sub.err = ''; sub.crash = 0; return true;
   }catch(err){ sub.err = String(err.message || err); return false; }   // stare wydarzenia zostają
-  finally{ busy.delete(sub.id); try{ localStorage.removeItem('kw-syncing'); }catch(_){} }
+  finally{ CUR = null; busy.delete(sub.id); try{ localStorage.removeItem('kw-syncing'); }catch(_){} }
 }
 function afterSync(){
   for (const k of Object.keys(S.events)) if (S.events[k].end < Date.now() - 30*DAY) delete S.events[k];
@@ -788,19 +801,33 @@ function announce(changes){
   if (!BG) toast(changes.length === 1 ? changes[0].t : changes.length + ' zmian — szczegóły w powiadomieniach');
 }
 
+let syncingAt = 0;
 async function syncAll(manual){
-  if (syncing) return; syncing = true; $('#syncBtn').textContent = '…';
-  let ok = 0, fail = [];
-  const before = snapshot(), okSubs = new Set();
-  for (const sub of S.subs.filter(s => s.on !== false)){
-    if (busy.has(sub.id)) continue;
-    if (await syncOne(sub)){ ok++; okSubs.add(sub.id); } else fail.push(sub.name);
+  // Bezpiecznik: blokada starsza niż 10 min to zawieszenie, nie trwająca synchronizacja
+  if (syncing && Date.now() - syncingAt < 10*6e4) { if (manual && !BG) toast('Synchronizacja już trwa…'); return; }
+  syncing = true; syncingAt = Date.now(); busy.clear();
+  const btn = $('#syncBtn'); if (btn) btn.textContent = '…';
+  let ok = 0, fail = [], skipped = 0;
+  try{
+    const before = snapshot(), okSubs = new Set(), t0 = Date.now();
+    for (const sub of S.subs.filter(s => s.on !== false)){
+      if (BG && Date.now() - t0 > 6*6e4){ skipped++; continue; }   // tło ma ~8 min: reszta przy następnej synchronizacji
+      if (await syncOne(sub)){ ok++; okSubs.add(sub.id); } else fail.push(sub.name);
+      save();   // postęp zapisany na bieżąco
+    }
+    const first = !S.set.lastSync;
+    if (ok || !fail.length) S.set.lastSync = Date.now();   // nic się nie udało → spróbuj ponownie przy otwarciu
+    afterSync();
+    try{ await checkLineups(true); }catch(_){}
+    if (!first) announce(diffChanges(before, okSubs));
+  }catch(err){
+    fail.push('synchronizacja (' + String(err.message || err) + ')');
+  }finally{
+    syncing = false; CUR = null;
+    if (btn) btn.textContent = '⟳';
+    try{ if (!BG) render(); }catch(_){}
   }
-  const first = !S.set.lastSync;
-  S.set.lastSync = Date.now(); afterSync(); await checkLineups(true);
-  if (!first) announce(diffChanges(before, okSubs));
-  syncing = false; $('#syncBtn').textContent = '⟳';
-  if (!BG && (manual || fail.length)) toast(fail.length ? 'Błąd: ' + fail.join(', ') : `Zaktualizowano (${ok})`);
+  if (!BG && (manual || fail.length)) toast(fail.length ? 'Błąd: ' + fail.join(', ') : `Zaktualizowano (${ok})` + (skipped ? `, ${skipped} później` : ''));
 }
 async function syncSub(id){
   const sub = S.subs.find(x => x.id === id); if (!sub || busy.has(id)) return;
@@ -1073,7 +1100,7 @@ function vSettings(){
 
 const SYNC_OPTS = [[60,'1 h'],[120,'2 h'],[180,'3 h'],[360,'6 h'],[480,'8 h'],[720,'12 h'],[1440,'24 h'],[0,'wyłączona']];
 const fmtMin = m => m % 60 === 0 ? (m / 60) + ' h' : m > 60 ? Math.floor(m / 60) + ' h ' + (m % 60) + ' min' : m + ' min';
-const staleMs = () => Math.min(S.set.syncMin || 180, 180) * 6e4;   // przy otwarciu: odśwież, jeśli dane starsze niż interwał (max 3 h)
+const staleMs = () => Math.min(S.set.syncMin || 1440, 1440) * 6e4;   // przy otwarciu: odśwież tylko, gdy dane starsze niż interwał (domyślnie doba)
 function pushSync(){ try{ if (window.Android && Android.setSync) Android.setSync(S.set.syncMin, !!S.set.syncWifi); }catch(_){} }
 const REM_OPTS = [10080, 2880, 1440, 360, 120, 60, 30, 15, 0];
 const remLabel = m => m === 0 ? 'na start' : fmtOff(m) + ' przed';
@@ -1256,8 +1283,14 @@ try{
   CRASHED = JSON.parse(localStorage.getItem('kw-syncing') || 'null');
   if (CRASHED){
     localStorage.removeItem('kw-syncing');
+    // Przerwane pobieranie (zamknięcie apki, Android ubił tło) to nie awaria źródła.
+    // Wstrzymujemy je dopiero po 3 przerwaniach z rzędu; udane pobranie zeruje licznik.
     const bad = S.subs.find(x => x.id === CRASHED.id);
-    if (bad){ bad.on = false; bad.err = 'Wstrzymane: apka padła przy pobieraniu tego źródła'; save(); }
+    if (bad){ bad.crash = (bad.crash || 0) + 1;
+      if (bad.crash >= 3){ bad.on = false; bad.crash = 0; bad.err = 'Wstrzymane: pobieranie tego źródła 3 razy z rzędu się przerwało'; }
+      else CRASHED = null;
+      save(); }
+    else CRASHED = null;
   }
 }catch(_){}
 const SAFE = !!CRASHED || /[?&]safe=1/.test(location.search);

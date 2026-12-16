@@ -22,7 +22,13 @@ import java.util.concurrent.Executors;
  * strona dostaje tylko sygnał window.onHttp(id, status) i odbiera treść przez Android.body(id).
  */
 final class Net {
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(3);
+    private static final ExecutorService POOL = Executors.newFixedThreadPool(6);
+    /** Twardy limit na całe zapytanie: setReadTimeout liczy się na każdy odczyt, więc wolno sączący się
+     *  serwer potrafił blokować wątek bez końca, a po zajęciu wszystkich wątków stawało całe pobieranie. */
+    private static final java.util.concurrent.ScheduledExecutorService WATCHDOG =
+            Executors.newSingleThreadScheduledExecutor();
+    private static final long HARD_LIMIT_MS = 25000;
+    private static final int MAX_BYTES = 12 * 1024 * 1024;
     private static final ConcurrentHashMap<Integer, String> BODIES = new ConcurrentHashMap<>();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -33,10 +39,14 @@ final class Net {
             int code;
             String body;
             HttpURLConnection c = null;
+            java.util.concurrent.ScheduledFuture<?> guard = null;
             try {
                 c = (HttpURLConnection) new URL(url).openConnection();
-                c.setConnectTimeout(15000);
-                c.setReadTimeout(20000);
+                final HttpURLConnection conn = c;
+                guard = WATCHDOG.schedule(() -> { try { conn.disconnect(); } catch (Throwable ignored) { } },
+                        HARD_LIMIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(15000);
                 c.setInstanceFollowRedirects(true);
                 c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) KalendarzWydarzen/0.1");
                 c.setRequestProperty("Accept", "application/json, text/calendar, text/html, */*");
@@ -46,7 +56,10 @@ final class Net {
                 if (in != null) {
                     byte[] buf = new byte[16384];
                     int n;
-                    while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                    while ((n = in.read(buf)) > 0) {
+                        bo.write(buf, 0, n);
+                        if (bo.size() > MAX_BYTES) throw new java.io.IOException("odpowiedź za duża");
+                    }
                     in.close();
                 }
                 body = bo.toString(StandardCharsets.UTF_8.name());
@@ -54,6 +67,7 @@ final class Net {
                 code = 0;
                 body = String.valueOf(e.getMessage());
             } finally {
+                if (guard != null) guard.cancel(false);
                 if (c != null) c.disconnect();
             }
             BODIES.put(id, body);
